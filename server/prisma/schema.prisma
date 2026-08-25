@@ -1,0 +1,232 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String
+  name         String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  projects        Project[]
+  providerConfigs ProviderConfig[]
+  refreshTokens   RefreshToken[]
+}
+
+// JWT refresh tokens allow server-side revocation (logout everywhere).
+model RefreshToken {
+  id        String   @id @default(uuid())
+  userId    String
+  tokenHash String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// One config row per user per provider (custom_openai_compatible holds baseUrl).
+model ProviderConfig {
+  id              String   @id @default(uuid())
+  userId          String
+  // openai|anthropic|google|mistral|cohere|openrouter|custom_openai_compatible
+  provider        String
+  apiKeyEncrypted String
+  apiKeyIv        String
+  apiKeyTag       String
+  baseUrl         String?
+  defaultModel    String?
+  label           String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, provider])
+  @@index([userId])
+}
+
+model Project {
+  id          String   @id @default(uuid())
+  userId      String
+  name        String
+  description String?
+  // JSON string: { orchestrator_type, max_turns, agent_order, moderator_agent_id, allow_agent_to_agent, summary_threshold }
+  settings    String   @default("{}")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  agents        Agent[]
+  conversations Conversation[]
+  artifacts     Artifact[]
+  tasks         Task[]
+  memories      MemoryEntry[]
+  activityLogs  ActivityLog[]
+
+  @@index([userId])
+}
+
+model Agent {
+  id                 String   @id @default(uuid())
+  projectId          String
+  name               String
+  role               String   @default("")
+  avatarUrl          String?
+  systemPrompt       String   @default("")
+  provider           String   @default("openai")
+  model              String   @default("gpt-4o-mini")
+  temperature        Float    @default(0.7)
+  maxTokens          Int      @default(2048)
+  topP               Float    @default(1)
+  frequencyPenalty   Float    @default(0)
+  presencePenalty    Float    @default(0)
+  // JSON array of tool names, e.g. ["code_execution","file_read","web_search"]
+  tools              String   @default("[]")
+  memoryEnabled      Boolean  @default(true)
+  maxContextMessages Int      @default(20)
+  isActive           Boolean  @default(true)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  project            Project                  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  participants       ConversationParticipant[]
+  assignedTasks      Task[]                   @relation("assignedAgent")
+  memories           MemoryEntry[]
+
+  @@index([projectId])
+}
+
+model Conversation {
+  id        String   @id @default(uuid())
+  projectId String
+  title     String?
+  // user_agent | agent_group | task_thread
+  type      String
+  // JSON array of agent ids participating in this conversation
+  agentIds  String   @default("[]")
+  createdById String?
+  metadata  String   @default("{}")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  project  Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  messages Message[]
+  participants ConversationParticipant[]
+
+  @@index([projectId])
+}
+
+model ConversationParticipant {
+  conversationId String
+  agentId        String
+  joinedAt       DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  agent        Agent        @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@id([conversationId, agentId])
+}
+
+model Message {
+  id             String   @id @default(uuid())
+  conversationId String
+  seq            Int
+  // user | agent | system
+  senderType     String
+  senderId       String? // user id or agent id
+  senderName     String?
+  content        String
+  // JSON: { tokens, model, toolCalls, error }
+  metadata       String   @default("{}")
+  createdAt      DateTime @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@unique([conversationId, seq])
+  @@index([conversationId])
+}
+
+model Artifact {
+  id          String   @id @default(uuid())
+  projectId   String
+  name        String
+  path        String
+  contentType String   @default("application/octet-stream")
+  size        Int      @default(0)
+  storageKey  String
+  createdBy   String? // "user:<uuid>" or "agent:<uuid>"
+  source      String   @default("upload") // upload | agent | code_execution
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, path])
+  @@index([projectId])
+}
+
+model Task {
+  id              String   @id @default(uuid())
+  projectId       String
+  title           String
+  description     String?
+  assignedAgentId String?
+  // pending | in_progress | completed | failed
+  status          String   @default("pending")
+  // low | medium | high
+  priority        String   @default("medium")
+  parentTaskId    String?
+  result          String?
+  createdById     String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  project       Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  assignedAgent Agent?   @relation("assignedAgent", fields: [assignedAgentId], references: [id], onDelete: SetNull)
+  parentTask    Task?    @relation("taskSubtasks", fields: [parentTaskId], references: [id], onDelete: Cascade)
+  subtasks      Task[]   @relation("taskSubtasks")
+
+  @@index([projectId])
+  @@index([assignedAgentId])
+}
+
+model MemoryEntry {
+  id        String   @id @default(uuid())
+  projectId String?
+  agentId   String?
+  // short_term | long_term | summary
+  type      String
+  content   String
+  keywords  String   @default("") // space-separated lowercase keywords for retrieval
+  // JSON: { conversationId?, messageCount?, source }
+  metadata  String   @default("{}")
+  createdAt DateTime @default(now())
+
+  project Project? @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  agent   Agent?   @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@index([agentId])
+}
+
+model ActivityLog {
+  id        String   @id @default(uuid())
+  projectId String
+  agentId   String?
+  action    String
+  details   String   @default("{}")
+  createdAt DateTime @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@index([createdAt])
+}
